@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contrôle des noms</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:Arial,sans-serif;background:#f3f4f6;color:#1f2937;display:flex;min-height:100vh}
+aside{width:240px;background:#1e293b;color:#fff;padding:14px;flex-shrink:0}
+aside h2{font-size:15px;margin:0 0 10px}
+.dossier{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border-radius:6px;cursor:pointer;margin-bottom:4px;font-size:14px}
+.dossier:hover{background:#334155}
+.dossier.actif{background:#2563eb}
+.badge{background:#dc2626;color:#fff;border-radius:10px;padding:1px 7px;font-size:11px;margin-left:6px}
+main{flex:1;padding:16px;overflow:auto}
+button{cursor:pointer;border:0;border-radius:6px;padding:8px 12px;font-size:13px;background:#2563eb;color:#fff}
+button.gris{background:#6b7280}
+button.vert{background:#16a34a}
+button.rouge{background:#dc2626}
+aside button{width:100%;margin-top:8px}
+.barre{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.onglet{background:#e5e7eb;color:#111;padding:9px 16px}
+.onglet.actif{background:#2563eb;color:#fff}
+.tableau{background:#fff;border-radius:8px;overflow:auto;max-height:65vh;border:1px solid #d1d5db}
+table{border-collapse:collapse;width:100%}
+th,td{border:1px solid #d1d5db;padding:0}
+th{background:#e5e7eb;position:sticky;top:0;z-index:1}
+td.num{background:#f3f4f6;text-align:center;font-size:12px;width:40px;color:#6b7280}
+input.cell{width:100%;border:0;padding:8px;font-size:14px;background:transparent;min-width:140px}
+input.cell:focus{outline:2px solid #2563eb;background:#eff6ff}
+th input.cell{font-weight:bold;text-align:center}
+tr.flag td{background:#fee2e2}
+tr.flag input.cell{color:#b91c1c;font-weight:bold}
+td.statut{font-size:12px;padding:0 8px;color:#b91c1c;white-space:nowrap;min-width:150px}
+.alerte{background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:10px 14px;margin-bottom:12px}
+.ok{background:#f0fdf4;border:1px solid #86efac;border-radius:8px;padding:10px 14px;margin-bottom:12px}
+.info{font-size:13px;color:#4b5563;margin-bottom:10px}
+</style>
+</head>
+<body>
+<aside>
+  <h2>📁 Dossiers</h2>
+  <div id="liste"></div>
+  <button onclick="creerDossier()">+ Nouveau dossier</button>
+  <button class="gris" onclick="renommerDossier()">Renommer</button>
+  <button class="rouge" onclick="supprimerDossier()">Supprimer</button>
+  <button class="vert" onclick="telecharger(true)">⬇ Tout télécharger (Excel)</button>
+</aside>
+<main>
+  <div class="barre">
+    <button class="onglet" id="tx" onclick="allerPage('x')">Page X (vide)</button>
+    <button class="onglet" id="ty" onclick="allerPage('y')">Page Y (contrôle)</button>
+    <span style="flex:1"></span>
+    <button class="gris" onclick="ajouterLignes()">+ 10 lignes</button>
+    <button class="gris" onclick="ajouterColonne()">+ Colonne</button>
+    <button class="gris" onclick="document.getElementById('imp').click()">Importer Excel</button>
+    <input type="file" id="imp" accept=".xlsx,.xls,.csv" hidden onchange="importer(this)">
+    <button class="vert" onclick="telecharger(false)">⬇ Ce dossier (Excel)</button>
+  </div>
+  <div class="info" id="info"></div>
+  <div id="resultat"></div>
+  <div class="tableau"><table id="table"></table></div>
+</main>
+
+<script>
+const KEY = 'controle_noms_v1';
+const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+const feuille = cols => ({ cols: cols, rows: Array.from({length: 30}, () => cols.map(() => '')) });
+const dossier = nom => ({ id: Date.now() + Math.random().toString(36).slice(2, 6), name: nom, x: feuille(['Nom']), y: feuille(['Nom']) });
+
+let S;
+try { S = JSON.parse(localStorage.getItem(KEY)); } catch (e) { S = null; }
+if (!S || !S.folders || !S.folders.length) { S = { folders: [dossier('Dossier 1')], cur: 0, page: 'x' }; }
+if (S.cur >= S.folders.length) S.cur = 0;
+
+const sauver = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { alert('Sauvegarde impossible dans le navigateur.'); } };
+const cur = () => S.folders[S.cur];
+const feuilleCourante = () => cur()[S.page];
+
+function nomsX(f) { return new Set(f.x.rows.map(r => norm(r[0])).filter(Boolean)); }
+function absents(f) {
+  const sx = nomsX(f);
+  return f.y.rows.map(r => r[0]).filter(n => norm(n) && !sx.has(norm(n)));
+}
+
+function rendreListe() {
+  const l = document.getElementById('liste');
+  l.innerHTML = '';
+  S.folders.forEach((f, i) => {
+    const d = document.createElement('div');
+    d.className = 'dossier' + (i === S.cur ? ' actif' : '');
+    const n = absents(f).length;
+    d.innerHTML = '<span>📁 ' + f.name.replace(/</g, '&lt;') + '</span>' + (n ? '<span class="badge">' + n + '</span>' : '');
+    d.onclick = () => { S.cur = i; sauver(); rendre(); };
+    l.appendChild(d);
+  });
+}
+
+function rendre() {
+  rendreListe();
+  document.getElementById('tx').classList.toggle('actif', S.page === 'x');
+  document.getElementById('ty').classList.toggle('actif', S.page === 'y');
+  document.getElementById('info').textContent = S.page === 'x'
+    ? 'Page X : saisis ici les noms de référence. (' + cur().name + ')'
+    : 'Page Y : tout nom qui ne figure pas dans la page X sera signalé en rouge. (' + cur().name + ')';
+  const f = feuilleCourante();
+  const t = document.getElementById('table');
+  t.innerHTML = '';
+  const thead = document.createElement('thead');
+  const trh = document.createElement('tr');
+  trh.innerHTML = '<th>#</th>';
+  f.cols.forEach((c, j) => {
+    const th = document.createElement('th');
+    const inp = document.createElement('input');
+    inp.className = 'cell'; inp.value = c;
+    inp.oninput = () => { f.cols[j] = inp.value; sauver(); };
+    th.appendChild(inp); trh.appendChild(th);
+  });
+  if (S.page === 'y') trh.innerHTML += '<th>Contrôle</th>';
+  trh.innerHTML += '<th></th>';
+  thead.appendChild(trh); t.appendChild(thead);
+  // les inputs d'en-tête ayant été recréés via innerHTML, on les rattache proprement
+  trh.querySelectorAll('th input.cell').forEach((inp, j) => { inp.oninput = () => { f.cols[j] = inp.value; sauver(); }; });
+
+  const tb = document.createElement('tbody');
+  f.rows.forEach((r, i) => {
+    const tr = document.createElement('tr');
+    const num = document.createElement('td'); num.className = 'num'; num.textContent = i + 1; tr.appendChild(num);
+    f.cols.forEach((c, j) => {
+      const td = document.createElement('td');
+      const inp = document.createElement('input');
+      inp.className = 'cell'; inp.value = r[j] || '';
+      inp.oninput = () => { r[j] = inp.value; sauver(); majSignalement(); };
+      inp.onkeydown = e => {
+        if (e.key === 'Enter') {
+          const next = tb.children[i + 1];
+          if (next) next.querySelectorAll('input.cell')[j].focus();
+        }
+      };
+      td.appendChild(inp); tr.appendChild(td);
+    });
+    if (S.page === 'y') { const st = document.createElement('td'); st.className = 'statut'; tr.appendChild(st); }
+    const del = document.createElement('td');
+    del.innerHTML = '<button class="gris" style="padding:4px 8px" title="Supprimer la ligne">✕</button>';
+    del.firstChild.onclick = () => { f.rows.splice(i, 1); if (!f.rows.length) f.rows.push(f.cols.map(() => '')); sauver(); rendre(); };
+    tr.appendChild(del);
+    tb.appendChild(tr);
+  });
+  t.appendChild(tb);
+  majSignalement();
+}
+
+function majSignalement() {
+  const f = cur();
+  rendreListe();
+  const res = document.getElementById('resultat');
+  if (S.page !== 'y') { res.innerHTML = ''; return; }
+  const sx = nomsX(f);
+  const trs = document.querySelectorAll('#table tbody tr');
+  const manquants = new Set();
+  trs.forEach((tr, i) => {
+    const n = f.y.rows[i][0];
+    const bad = norm(n) && !sx.has(norm(n));
+    tr.classList.toggle('flag', !!bad);
+    tr.querySelector('td.statut').textContent = bad ? '⚠ Absent de la page X' : (norm(n) ? '✓ OK' : '');
+    if (bad) manquants.add(String(n).trim());
+  });
+  if (manquants.size) {
+    res.innerHTML = '<div class="alerte"><b>⚠ ' + manquants.size + ' nom(s) non trouvé(s) dans la page X :</b><br>' +
+      [...manquants].map(n => n.replace(/</g, '&lt;')).join(' • ') + '</div>';
+  } else if (f.y.rows.some(r => norm(r[0]))) {
+    res.innerHTML = '<div class="ok">✓ Tous les noms de la page Y figurent dans la page X.</div>';
+  } else res.innerHTML = '';
+}
+
+function allerPage(p) { S.page = p; sauver(); rendre(); }
+function ajouterLignes() { const f = feuilleCourante(); for (let k = 0; k < 10; k++) f.rows.push(f.cols.map(() => '')); sauver(); rendre(); }
+function ajouterColonne() {
+  const nom = prompt('Nom de la nouvelle colonne :'); if (!nom) return;
+  const f = feuilleCourante(); f.cols.push(nom); f.rows.forEach(r => r.push('')); sauver(); rendre();
+}
+function creerDossier() {
+  const nom = prompt('Nom du nouveau dossier :'); if (!nom) return;
+  S.folders.push(dossier(nom)); S.cur = S.folders.length - 1; sauver(); rendre();
+}
+function renommerDossier() {
+  const nom = prompt('Nouveau nom du dossier :', cur().name); if (!nom) return;
+  cur().name = nom; sauver(); rendre();
+}
+function supprimerDossier() {
+  if (!confirm('Supprimer le dossier « ' + cur().name + ' » et toutes ses données ?')) return;
+  S.folders.splice(S.cur, 1);
+  if (!S.folders.length) S.folders.push(dossier('Dossier 1'));
+  S.cur = 0; sauver(); rendre();
+}
+
+function importer(input) {
+  const file = input.files[0]; if (!file) return;
+  const rd = new FileReader();
+  rd.onload = e => {
+    const wb = XLSX.read(e.target.result, { type: 'array' });
+    const aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' });
+    if (!aoa.length) return;
+    const cols = aoa[0].map(String);
+    const rows = aoa.slice(1).map(r => cols.map((_, j) => r[j] === undefined ? '' : String(r[j])));
+    while (rows.length < 30) rows.push(cols.map(() => ''));
+    cur()[S.page] = { cols: cols, rows: rows };
+    sauver(); rendre();
+  };
+  rd.readAsArrayBuffer(file);
+  input.value = '';
+}
+
+function nomFeuille(base, utilises) {
+  let n = base.replace(/[\\\/\?\*\[\]:]/g, '-').slice(0, 28), k = 1, final = n;
+  while (utilises.has(final)) final = n.slice(0, 25) + '(' + (++k) + ')';
+  utilises.add(final); return final;
+}
+function telecharger(tout) {
+  const wb = XLSX.utils.book_new(), utilises = new Set();
+  (tout ? S.folders : [cur()]).forEach(f => {
+    const nx = [f.x.cols, ...f.x.rows.filter(r => r.some(c => String(c).trim()))];
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(nx), nomFeuille(f.name + ' - X', utilises));
+    const sx = nomsX(f);
+    const ny = [[...f.y.cols, 'Contrôle'], ...f.y.rows.filter(r => r.some(c => String(c).trim()))
+      .map(r => [...r, norm(r[0]) ? (sx.has(norm(r[0])) ? 'OK' : 'ABSENT de la page X') : ''])];
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(ny), nomFeuille(f.name + ' - Y', utilises));
+  });
+  XLSX.writeFile(wb, tout ? 'controle_noms_tous_dossiers.xlsx' : 'controle_noms_' + cur().name + '.xlsx');
+}
+
+rendre();
+</script>
+</body>
+</html>
